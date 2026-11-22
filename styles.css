@@ -56,3 +56,7 @@ body.dark{--bg:#111a16;--surface:#19251f;--text:#e6eee9;--muted:#9aaca2;--line:#
 .rates-row{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
 .rates-box{margin-bottom:4px}
 @media (max-width:520px){.rates-row{grid-template-columns:1fr}}
+
+.report-actions{display:flex;flex-direction:column;gap:8px;flex-shrink:0}
+.report-actions .primary,.report-actions .secondary{width:auto;padding:10px 14px;font-size:13px;white-space:nowrap}
+@media (max-width:680px){.report-actions{width:100%}.report-actions .primary,.report-actions .secondary{width:100%}}

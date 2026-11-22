@@ -241,13 +241,13 @@
       const valesSum = valesForFuncionario(f.id, m).reduce((s, v) => s + Number(v.amount || 0), 0);
       const neto = totalPay - valesSum;
       const hasData = jobs.length > 0 || valesSum > 0;
-      return `<article class="report-card"><div class="provider-icon">▧</div><div class="provider-main"><h3>${escapeHTML(f.name)}</h3><p>${jobs.length} corte(s) · Ganado ${money(totalPay)} · Vales ${money(valesSum)}<br><strong>Neto: ${money(neto)}</strong></p></div><button class="primary" data-pdf="${f.id}" ${hasData ? '' : 'disabled'}>Compartir PDF ↗</button></article>`;
+      return `<article class="report-card"><div class="provider-icon">▧</div><div class="provider-main"><h3>${escapeHTML(f.name)}</h3><p>${jobs.length} corte(s) · Ganado ${money(totalPay)} · Vales ${money(valesSum)}<br><strong>Neto: ${money(neto)}</strong></p></div><div class="report-actions"><button type="button" class="secondary" data-pdf-view="${f.id}" ${hasData ? '' : 'disabled'}>Ver PDF</button><button type="button" class="primary" data-pdf-share="${f.id}" ${hasData ? '' : 'disabled'}>Compartir PDF ↗</button></div></article>`;
     }).join('');
     $('emptyReports')?.classList.toggle('hidden', fs.length > 0);
     if (!fs.length) list.innerHTML = '';
   }
 
-  async function exportFuncPDF(funcId) {
+  async function exportFuncPDF(funcId, mode = 'share') {
     const f = getFunc(funcId);
     const m = $('monthFilter').value;
     if (!f) return;
@@ -426,9 +426,23 @@
 
     const safe = f.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '');
     const filename = `informe-${safe}-${m}.pdf`;
+    const blob = doc.output('blob');
+
+    if (mode === 'view') {
+      const url = URL.createObjectURL(blob);
+      const win = window.open(url, '_blank');
+      if (!win) {
+        // popup bloqueado → descarga
+        doc.save(filename);
+        showToast('No se pudo abrir pestaña; se descargó el PDF.');
+      } else {
+        showToast('PDF abierto.');
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      }
+      return;
+    }
 
     try {
-      const blob = doc.output('blob');
       const file = new File([blob], filename, { type: 'application/pdf' });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
         await navigator.share({
@@ -857,8 +871,19 @@
   });
 
     document.body.addEventListener('click', e => {
+    const viewBtn = e.target.closest('[data-pdf-view]');
+    if (viewBtn && viewBtn.dataset.pdfView) {
+      exportFuncPDF(viewBtn.dataset.pdfView, 'view');
+      return;
+    }
+    const shareBtn = e.target.closest('[data-pdf-share]');
+    if (shareBtn && shareBtn.dataset.pdfShare) {
+      exportFuncPDF(shareBtn.dataset.pdfShare, 'share');
+      return;
+    }
+    // compat
     const b = e.target.closest('[data-pdf]');
-    if (b && b.dataset.pdf) exportFuncPDF(b.dataset.pdf);
+    if (b && b.dataset.pdf) exportFuncPDF(b.dataset.pdf, 'share');
   });
 
   $('saveRatesBtn').addEventListener('click', () => {
