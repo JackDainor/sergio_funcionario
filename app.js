@@ -1,4 +1,4 @@
-(() => {
+(async () => {
   'use strict';
   const $ = id => document.getElementById(id);
   const STORE_KEY = 'syCropFuncionarios.v1';
@@ -14,41 +14,138 @@
     return new Date(y, mo - 1, 1).toLocaleDateString('es-ES', { month: 'long', year: 'numeric' });
   };
 
-  function loadState() {
-    try {
-      const x = JSON.parse(localStorage.getItem(STORE_KEY));
-      if (x && Array.isArray(x.funcionarios)) {
-        if (!Array.isArray(x.jobs)) x.jobs = [];
-        if (!Array.isArray(x.vales)) x.vales = [];
-        if (!Array.isArray(x.providers)) x.providers = [];
-        if (!x.rates) x.rates = { prenda: 1.4, recta: 1.0, over: 0.4 };
-        return x;
-      }
-    } catch (e) {}
-    return {
-      funcionarios: [],
-      providers: [],
-      jobs: [],
-      vales: [],
-      rates: { prenda: 1.4, recta: 1.0, over: 0.4 },
-      theme: 'light'
-    };
+  const DB_NAME = 'syCropFuncionariosDatabase';
+  const DB_VERSION = 1;
+  const DB_STORE = 'appData';
+  let db = null;
+  let storageMode = 'local';
+  let saveQueue = Promise.resolve();
+
+  function normalizeState(x) {
+    if (!x || !Array.isArray(x.funcionarios)) x = {};
+    if (!Array.isArray(x.funcionarios)) x.funcionarios = [];
+    if (!Array.isArray(x.jobs)) x.jobs = [];
+    if (!Array.isArray(x.vales)) x.vales = [];
+    if (!Array.isArray(x.providers)) x.providers = [];
+    if (!x.rates) x.rates = { prenda: 1.4, recta: 1.0, over: 0.4 };
+    if (!x.theme) x.theme = 'light';
+    return x;
   }
 
-  let state = loadState();
+  function loadLegacyState() {
+    try { return normalizeState(JSON.parse(localStorage.getItem(STORE_KEY))); }
+    catch (e) { return normalizeState(null); }
+  }
+
+  function openDatabase() {
+    return new Promise((resolve, reject) => {
+      if (!('indexedDB' in window)) return reject(new Error('IndexedDB no disponible'));
+      const request = indexedDB.open(DB_NAME, DB_VERSION);
+      request.onupgradeneeded = () => {
+        const database = request.result;
+        if (!database.objectStoreNames.contains(DB_STORE)) database.createObjectStore(DB_STORE);
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error || new Error('No se pudo abrir IndexedDB'));
+      request.onblocked = () => reject(new Error('IndexedDB bloqueada'));
+    });
+  }
+
+  function dbGet(key) {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(DB_STORE, 'readonly');
+      const req = tx.objectStore(DB_STORE).get(key);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  function dbPut(key, value) {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(DB_STORE, 'readwrite');
+      tx.objectStore(DB_STORE).put(value, key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('No se pudo guardar en IndexedDB'));
+    });
+  }
+
+  async function initializeStorage() {
+    try {
+      db = await openDatabase();
+      const saved = await dbGet(STORE_KEY);
+      if (saved && Array.isArray(saved.funcionarios)) {
+        state = normalizeState(saved);
+        storageMode = 'indexeddb';
+      } else {
+        const legacy = loadLegacyState();
+        await dbPut(STORE_KEY, legacy);
+        const verified = await dbGet(STORE_KEY);
+        if (!verified || !Array.isArray(verified.funcionarios)) throw new Error('No se pudo verificar la migración');
+        state = normalizeState(verified);
+        storageMode = 'indexeddb';
+      }
+    } catch (err) {
+      console.warn('Almacenamiento IndexedDB no disponible; se conserva localStorage.', err);
+      db = null;
+      state = loadLegacyState();
+      storageMode = 'local';
+      showToast('No se pudo activar IndexedDB. Tus datos originales siguen conservados.');
+    }
+    await updateStorageBar();
+  }
+
+  function save() {
+    const snapshot = JSON.parse(JSON.stringify(state));
+    saveQueue = saveQueue.then(async () => {
+      if (storageMode === 'indexeddb' && db) {
+        await dbPut(STORE_KEY, snapshot);
+      } else {
+        localStorage.setItem(STORE_KEY, JSON.stringify(snapshot));
+      }
+      await updateStorageBar();
+      return true;
+    }).catch(err => {
+      console.error('Error guardando registros:', err);
+      showToast('No se pudo guardar. No cierres la aplicación e inténtalo de nuevo.');
+      return false;
+    });
+    return true;
+  }
+
+  async function saveNow() {
+    const snapshot = JSON.parse(JSON.stringify(state));
+    await saveQueue;
+    if (storageMode === 'indexeddb' && db) await dbPut(STORE_KEY, snapshot);
+    else localStorage.setItem(STORE_KEY, JSON.stringify(snapshot));
+    await updateStorageBar();
+  }
+
+  async function updateStorageBar() {
+    const fill = $('storageFill');
+    const label = $('storageLabel');
+    const percentEl = $('storagePercent');
+    if (!fill || !label || !percentEl) return;
+    try {
+      const estimate = await navigator.storage?.estimate?.();
+      const usage = Number(estimate?.usage) || 0;
+      const quota = Number(estimate?.quota) || 0;
+      const percent = quota ? Math.min(100, usage / quota * 100) : 0;
+      fill.style.width = percent.toFixed(1) + '%';
+      percentEl.textContent = quota ? percent.toFixed(1) + '%' : '—';
+      const mb = n => (n / 1048576).toFixed(1) + ' MB';
+      label.textContent = quota ? mb(usage) + ' usados de ' + mb(quota) : 'Uso del almacenamiento no disponible';
+      fill.classList.toggle('storage-warning', percent >= 80);
+    } catch (e) {
+      label.textContent = 'Uso del almacenamiento no disponible';
+      percentEl.textContent = '—';
+    }
+  }
+
+  let state = loadLegacyState();
   let jobPhoto = '';
   let pendingConfirm = null;
   let toastTimer;
-
-  function save() {
-    try {
-      localStorage.setItem(STORE_KEY, JSON.stringify(state));
-      return true;
-    } catch (e) {
-      showToast('No se pudo guardar. La foto puede ser muy grande.');
-      return false;
-    }
-  }
 
   function escapeHTML(s) {
     return String(s ?? '').replace(/[&<>"']/g, c => ({
@@ -256,7 +353,6 @@
     const totalPay = jobs.reduce((s, j) => s + payForFuncionarioInJob(j, f.id), 0);
     const valesSum = vales.reduce((s, v) => s + Number(v.amount || 0), 0);
     const neto = totalPay - valesSum;
-
     if (!jobs.length && !vales.length) {
       showToast('Este funcionario no tiene movimientos en el mes.');
       return;
@@ -268,210 +364,168 @@
     const { jsPDF } = window.jspdf;
     const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
     const pageW = 210, pageH = 297, margin = 10;
-    let y = 12;
-
-    // Header
-    doc.setFillColor(25, 59, 50);
-    doc.roundedRect(margin, y, pageW - margin * 2, 22, 2, 2, 'F');
-    doc.setTextColor(255, 255, 255);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(14);
-    doc.text('INFORME DE FUNCIONARIO', margin + 5, y + 8);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(9);
-    doc.text(`Funcionario: ${f.name}`, margin + 5, y + 15);
-    doc.text(`Mes: ${monthName(m)}`, pageW - margin - 5, y + 15, { align: 'right' });
-    y += 28;
-
-    // Column headers
-    doc.setTextColor(45, 65, 55);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7);
-    doc.text('FOTO', margin + 2, y);
-    doc.text('FECHA', margin + 22, y);
-    doc.text('MODELO / DETALLE', margin + 44, y);
-    doc.text('PAGO', pageW - margin - 2, y, { align: 'right' });
-    y += 3;
-    doc.setDrawColor(200, 210, 205);
-    doc.line(margin, y, pageW - margin, y);
-    y += 5;
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
-
+    let pageNumber = 0;
+    function startPage() {
+      if (pageNumber > 0) doc.addPage();
+      pageNumber++;
+      let y = 12;
+      doc.setFillColor(25, 59, 50);
+      doc.roundedRect(margin, y, pageW - margin * 2, 22, 2, 2, 'F');
+      doc.setTextColor(255, 255, 255);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(14);
+      doc.text('INFORME DE FUNCIONARIO', margin + 5, y + 8);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      doc.text('Funcionario: ' + f.name, margin + 5, y + 15);
+      doc.text('Mes: ' + monthName(m), pageW - margin - 5, y + 15, { align: 'right' });
+      doc.setFontSize(7);
+      doc.text('Página ' + pageNumber, pageW - margin - 5, y + 20, { align: 'right' });
+      y += 29;
+      doc.setTextColor(45, 65, 55);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7);
+      doc.text('FOTO', margin + 2, y);
+      doc.text('FECHA', margin + 22, y);
+      doc.text('MODELO / DETALLE', margin + 44, y);
+      doc.text('PAGO', pageW - margin - 2, y, { align: 'right' });
+      y += 5;
+      doc.setDrawColor(200, 210, 205);
+      doc.line(margin, y, pageW - margin, y);
+      return y + 5;
+    }
+    let y = startPage();
     if (!jobs.length) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
       doc.setTextColor(120, 130, 123);
-      doc.text('Sin cortes registrados este mes.', margin + 2, y);
-      y += 8;
-    } else {
-      for (const j of jobs) {
-        if (y > pageH - 50) {
-          doc.addPage();
-          y = 15;
-        }
-        const pay = payForFuncionarioInJob(j, f.id);
-        const prov = getProvider(j.providerId);
-        const w = (j.workers || []).find(x => x.funcionarioId === f.id);
-        const unit = Number(w?.rate ?? j.rates?.prenda ?? 0);
-        const pcs = Number(j.pieces) || Number(w?.pieces) || 0;
-        const modeLabel = j.payMode === 'por_maquina'
-          ? (w?.machine ? `por máquina (${w.machine})` : 'por máquina')
-          : 'pago completo';
-
-        const rowTop = y;
-        const thumb = 16;
-        // Photo
-        if (j.photo) {
-          try {
-            const fmt = j.photo.indexOf('image/png') >= 0 ? 'PNG' : 'JPEG';
-            doc.addImage(j.photo, fmt, margin + 1, rowTop - 1, thumb, thumb);
-          } catch (err) {
-            doc.setFillColor(232, 242, 236);
-            doc.roundedRect(margin + 1, rowTop - 1, thumb, thumb, 1, 1, 'F');
-          }
-        } else {
+      doc.text('Sin cortes registrados este mes.', margin + 2, y + 5);
+      y += 14;
+    }
+    for (let index = 0; index < jobs.length; index++) {
+      if (index > 0 && index % 7 === 0) y = startPage();
+      const j = jobs[index];
+      const pay = payForFuncionarioInJob(j, f.id);
+      const prov = getProvider(j.providerId);
+      const w = (j.workers || []).find(x => x.funcionarioId === f.id);
+      const unit = Number(w?.rate ?? j.rates?.prenda ?? 0);
+      const pcs = Number(j.pieces) || Number(w?.pieces) || 0;
+      const modeLabel = j.payMode === 'por_maquina'
+        ? (w?.machine ? 'por máquina (' + w.machine + ')' : 'por máquina')
+        : 'pago completo';
+      const rowTop = y;
+      const thumb = 16;
+      if (j.photo) {
+        try {
+          const fmt = j.photo.indexOf('image/png') >= 0 ? 'PNG' : 'JPEG';
+          doc.addImage(j.photo, fmt, margin + 1, rowTop - 1, thumb, thumb);
+        } catch (err) {
           doc.setFillColor(232, 242, 236);
           doc.roundedRect(margin + 1, rowTop - 1, thumb, thumb, 1, 1, 'F');
         }
-
-        const textX = margin + 22;
-        doc.setTextColor(35, 54, 44);
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(7.5);
-        doc.text(j.date || '', textX, rowTop + 3);
-
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(8);
-        const titleLines = doc.splitTextToSize(j.title || '', 95);
-        doc.text(titleLines.slice(0, 2), margin + 44, rowTop + 3);
-
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(6.5);
-        doc.setTextColor(100, 110, 105);
-        const unitStr = unit > 0 ? money(unit) : '—';
-        const detail = `${prov?.name || '—'} · ${modeLabel} · ${pcs} prendas · ${unitStr}/prenda`;
-        const detailLines = doc.splitTextToSize(detail, 95);
-        doc.text(detailLines.slice(0, 2), margin + 44, rowTop + 3 + titleLines.slice(0, 2).length * 3.5);
-
-        doc.setFontSize(8);
-        doc.setTextColor(35, 54, 44);
-        doc.setFont('helvetica', 'bold');
-        doc.text(money(pay), pageW - margin - 2, rowTop + 6, { align: 'right' });
-
-        const textH = 4 + titleLines.slice(0, 2).length * 3.5 + detailLines.slice(0, 2).length * 3;
-        y = rowTop + Math.max(thumb + 3, textH + 2);
+      } else {
+        doc.setFillColor(232, 242, 236);
+        doc.roundedRect(margin + 1, rowTop - 1, thumb, thumb, 1, 1, 'F');
       }
+      const textX = margin + 22;
+      doc.setTextColor(35, 54, 44);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      doc.text(j.date || '', textX, rowTop + 4);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      const titleLines = doc.splitTextToSize(j.title || '', 95).slice(0, 2);
+      doc.text(titleLines, margin + 44, rowTop + 4);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.5);
+      doc.setTextColor(100, 110, 105);
+      const detail = (prov?.name || '—') + ' · ' + modeLabel + ' · ' + pcs + ' prendas · ' + (unit > 0 ? money(unit) : '—') + '/prenda';
+      doc.text(doc.splitTextToSize(detail, 95).slice(0, 2), margin + 44, rowTop + 4 + titleLines.length * 3.5);
+      doc.setFontSize(8);
+      doc.setTextColor(35, 54, 44);
+      doc.setFont('helvetica', 'bold');
+      doc.text(money(pay), pageW - margin - 2, rowTop + 8, { align: 'right' });
+      doc.setDrawColor(232, 238, 233);
+      doc.line(margin, rowTop + 21, pageW - margin, rowTop + 21);
+      y += 23;
     }
 
-    // Vales
-    y += 4;
-    if (y > pageH - 50) { doc.addPage(); y = 15; }
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9);
-    doc.setTextColor(45, 65, 55);
-    doc.text('VALES DEL MES', margin + 2, y);
-    y += 5;
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
-    if (!vales.length) {
-      doc.setTextColor(120, 130, 123);
-      doc.text('Sin vales este mes.', margin + 2, y);
-      y += 8;
-    } else {
-      for (const v of vales) {
-        if (y > pageH - 40) { doc.addPage(); y = 15; }
+    if (vales.length) {
+      y = startPage();
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.setTextColor(45, 65, 55);
+      doc.text('VALES DEL MES', margin + 2, y + 2);
+      y += 9;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      for (let i = 0; i < vales.length; i++) {
+        if (i > 0 && i % 30 === 0) {
+          y = startPage();
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(9);
+          doc.setTextColor(45, 65, 55);
+          doc.text('VALES DEL MES (continuación)', margin + 2, y + 2);
+          y += 9;
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(8);
+        }
+        const v = vales[i];
         doc.setTextColor(35, 54, 44);
         doc.text(v.date || '', margin + 2, y);
         doc.text(v.note || 'Vale', margin + 28, y);
         doc.setTextColor(180, 45, 45);
-        doc.text(`− ${money(v.amount)}`, pageW - margin - 2, y, { align: 'right' });
+        doc.text('− ' + money(v.amount), pageW - margin - 2, y, { align: 'right' });
         y += 6;
       }
     }
 
-    // Totals box — neto verde (a cobrar) / rojo (debiendo)
-    y += 6;
-    if (y > pageH - 38) { doc.addPage(); y = 15; }
+    if (y > pageH - 52) y = startPage();
+    y += 5;
     const boxH = 30;
-    if (neto < 0) {
-      doc.setFillColor(255, 236, 236); // rojo suave
-    } else if (neto > 0) {
-      doc.setFillColor(232, 242, 236); // verde suave
-    } else {
-      doc.setFillColor(240, 240, 240);
-    }
+    if (neto < 0) doc.setFillColor(255, 236, 236);
+    else if (neto > 0) doc.setFillColor(232, 242, 236);
+    else doc.setFillColor(240, 240, 240);
     doc.roundedRect(margin, y, pageW - margin * 2, boxH, 2, 2, 'F');
     doc.setTextColor(45, 105, 85);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
-    doc.text(`Total ganado (cortes): ${money(totalPay)}`, margin + 5, y + 9);
+    doc.text('Total ganado (cortes): ' + money(totalPay), margin + 5, y + 9);
     doc.setTextColor(180, 45, 45);
-    doc.text(`Total vales: ${money(valesSum)}`, margin + 5, y + 16);
-
-    // Neto color
-    if (neto < 0) {
-      doc.setTextColor(180, 30, 30); // rojo — debe
-    } else {
-      doc.setTextColor(20, 120, 70); // verde — a cobrar / ganando
-    }
+    doc.text('Total vales: ' + money(valesSum), margin + 5, y + 16);
+    doc.setTextColor(neto < 0 ? 180 : 20, neto < 0 ? 30 : 120, neto < 0 ? 30 : 70);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(12);
-    const netoLabel = neto < 0 ? 'DEBE (neto): ' : 'PAGO NETO: ';
-    doc.text(`${netoLabel}${money(neto)}`, pageW - margin - 5, y + 20, { align: 'right' });
-
+    doc.text((neto < 0 ? 'DEBE (neto): ' : 'PAGO NETO: ') + money(neto), pageW - margin - 5, y + 24, { align: 'right' });
     doc.setTextColor(120, 130, 123);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(6);
     doc.text('Generado desde SY CROP Funcionarios · Valores en reales (BRL)', pageW / 2, pageH - 6, { align: 'center' });
 
-    const safe = f.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '');
-    const filename = `informe-${safe}-${m}.pdf`;
+    const safe = f.name.normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '');
+    const filename = 'informe-' + safe + '-' + m + '.pdf';
     const blob = doc.output('blob');
-
     if (mode === 'view') {
       const url = URL.createObjectURL(blob);
       const win = window.open(url, '_blank');
-      if (!win) {
-        // popup bloqueado → descarga
-        doc.save(filename);
-        showToast('No se pudo abrir pestaña; se descargó el PDF.');
-      } else {
-        showToast('PDF abierto.');
-        setTimeout(() => URL.revokeObjectURL(url), 60000);
-      }
+      if (!win) { doc.save(filename); showToast('No se pudo abrir pestaña; se descargó el PDF.'); }
+      else { showToast('PDF abierto.'); setTimeout(() => URL.revokeObjectURL(url), 60000); }
       return;
     }
-
     try {
       const file = new File([blob], filename, { type: 'application/pdf' });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({
-          files: [file],
-          title: `Informe ${f.name} — ${monthName(m)}`,
-          text: `Informe SY CROP Funcionarios — ${f.name}`
-        });
+        await navigator.share({ files: [file], title: 'Informe ' + f.name + ' — ' + monthName(m), text: 'Informe SY CROP Funcionarios — ' + f.name });
         showToast('PDF compartido.');
         return;
       }
     } catch (err) {
-      if (err && err.name === 'AbortError') {
-        showToast('Compartir cancelado.');
-        return;
-      }
+      if (err && err.name === 'AbortError') { showToast('Compartir cancelado.'); return; }
     }
     doc.save(filename);
     showToast('PDF generado para ' + f.name + '.');
   }
 
-
-  function renderAll() {
-    fillRatesForm();
-    renderFuncs();
-    renderProviders();
-    renderJobs();
-    renderVales();
-    renderReports();
-  }
 
   function compressImage(file) {
     return new Promise((resolve, reject) => {
@@ -941,5 +995,7 @@
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 
+  await initializeStorage();
   renderAll();
+  await updateStorageBar();
 })();
