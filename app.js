@@ -2,6 +2,7 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const STORE_KEY = 'syCropFuncionarios.v1';
+  const STORAGE_MODE_KEY = STORE_KEY + '.storageMode';
   const money = n => new Intl.NumberFormat('es-BR', { style: 'currency', currency: 'BRL' }).format(Number(n) || 0);
   const todayISO = () => {
     const d = new Date();
@@ -73,23 +74,30 @@
   async function initializeStorage() {
     try {
       db = await openDatabase();
-      const saved = await dbGet(STORE_KEY);
-      if (saved && Array.isArray(saved.funcionarios)) {
-        state = normalizeState(saved);
-        storageMode = 'indexeddb';
+      if (localStorage.getItem(STORAGE_MODE_KEY) === 'local') {
+        state = loadLegacyState();
+        storageMode = 'local';
       } else {
-        const legacy = loadLegacyState();
-        await dbPut(STORE_KEY, legacy);
-        const verified = await dbGet(STORE_KEY);
-        if (!verified || !Array.isArray(verified.funcionarios)) throw new Error('No se pudo verificar la migración');
-        state = normalizeState(verified);
-        storageMode = 'indexeddb';
+        const saved = await dbGet(STORE_KEY);
+        if (saved && Array.isArray(saved.funcionarios)) {
+          state = normalizeState(saved);
+          storageMode = 'indexeddb';
+        } else {
+          const legacy = loadLegacyState();
+          await dbPut(STORE_KEY, legacy);
+          const verified = await dbGet(STORE_KEY);
+          if (!verified || !Array.isArray(verified.funcionarios)) throw new Error('No se pudo verificar la migración');
+          state = normalizeState(verified);
+          storageMode = 'indexeddb';
+          localStorage.setItem(STORAGE_MODE_KEY, 'indexeddb');
+        }
       }
     } catch (err) {
       console.warn('Almacenamiento IndexedDB no disponible; se conserva localStorage.', err);
       db = null;
       state = loadLegacyState();
       storageMode = 'local';
+      localStorage.setItem(STORAGE_MODE_KEY, 'local');
       showToast('No se pudo activar IndexedDB. Tus datos originales siguen conservados.');
     }
     await updateStorageBar();
@@ -98,10 +106,20 @@
   function save() {
     const snapshot = JSON.parse(JSON.stringify(state));
     saveQueue = saveQueue.then(async () => {
-      if (storageMode === 'indexeddb' && db) {
-        await dbPut(STORE_KEY, snapshot);
-      } else {
+      try {
+        if (storageMode === 'indexeddb' && db) {
+          await dbPut(STORE_KEY, snapshot);
+          localStorage.setItem(STORAGE_MODE_KEY, 'indexeddb');
+        } else {
+          localStorage.setItem(STORE_KEY, JSON.stringify(snapshot));
+          localStorage.setItem(STORAGE_MODE_KEY, 'local');
+        }
+      } catch (err) {
+        console.error('Error guardando en IndexedDB; se conserva copia local.', err);
         localStorage.setItem(STORE_KEY, JSON.stringify(snapshot));
+        localStorage.setItem(STORAGE_MODE_KEY, 'local');
+        storageMode = 'local';
+        showToast('Se guardó una copia local porque IndexedDB no respondió.');
       }
       await updateStorageBar();
       return true;
@@ -116,8 +134,20 @@
   async function saveNow() {
     const snapshot = JSON.parse(JSON.stringify(state));
     await saveQueue;
-    if (storageMode === 'indexeddb' && db) await dbPut(STORE_KEY, snapshot);
-    else localStorage.setItem(STORE_KEY, JSON.stringify(snapshot));
+    try {
+      if (storageMode === 'indexeddb' && db) {
+        await dbPut(STORE_KEY, snapshot);
+        localStorage.setItem(STORAGE_MODE_KEY, 'indexeddb');
+      } else {
+        localStorage.setItem(STORE_KEY, JSON.stringify(snapshot));
+        localStorage.setItem(STORAGE_MODE_KEY, 'local');
+      }
+    } catch (err) {
+      localStorage.setItem(STORE_KEY, JSON.stringify(snapshot));
+      localStorage.setItem(STORAGE_MODE_KEY, 'local');
+      storageMode = 'local';
+      showToast('Se guardó una copia local porque IndexedDB no respondió.');
+    }
     await updateStorageBar();
   }
 
@@ -146,6 +176,7 @@
   let jobPhoto = '';
   let pendingConfirm = null;
   let toastTimer;
+  await initializeStorage();
 
   function escapeHTML(s) {
     return String(s ?? '').replace(/[&<>"']/g, c => ({
@@ -1052,7 +1083,6 @@
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 
-  await initializeStorage();
   renderAll();
   await updateStorageBar();
 })();
