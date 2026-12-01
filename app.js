@@ -549,6 +549,55 @@
     });
   }
 
+  function compressStoredImage(dataUrl) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        const max = 900;
+        const scale = Math.min(1, max / img.width);
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', 0.68));
+      };
+      img.onerror = reject;
+      img.src = dataUrl;
+    });
+  }
+
+  async function compressExistingPhotos() {
+    const jobsWithPhotos = state.jobs.filter(j => j.photo);
+    if (!jobsWithPhotos.length) {
+      showToast('No hay fotos guardadas para comprimir.');
+      return;
+    }
+    const button = $('compressPhotosBtn');
+    if (button) { button.disabled = true; button.textContent = 'Comprimiendo…'; }
+    let changed = 0;
+    try {
+      for (const job of jobsWithPhotos) {
+        try {
+          const compressed = await compressStoredImage(job.photo);
+          if (compressed.length < job.photo.length) {
+            job.photo = compressed;
+            changed++;
+          }
+        } catch (e) { console.warn('No se pudo comprimir una foto', e); }
+      }
+      if (changed) {
+        await saveNow();
+        renderAll();
+        showToast('Fotos optimizadas: ' + changed + '.');
+      } else {
+        showToast('Las fotos ya están optimizadas.');
+      }
+    } finally {
+      if (button) { button.disabled = false; button.textContent = 'Comprimir fotos antiguas'; }
+      await updateStorageBar();
+    }
+  }
+
   function askConfirm(title, text, yes) {
     $('confirmTitle').textContent = title;
     $('confirmText').textContent = text;
@@ -939,6 +988,21 @@
     const b = e.target.closest('[data-pdf]');
     if (b && b.dataset.pdf) exportFuncPDF(b.dataset.pdf, 'share');
   });
+
+  $('saveRecordsBtn')?.addEventListener('click', async () => {
+    const button = $('saveRecordsBtn');
+    if (button) { button.disabled = true; button.textContent = 'Guardando…'; }
+    try {
+      await saveNow();
+      showToast(storageMode === 'indexeddb' ? 'Tus registros están guardados y protegidos en este dispositivo.' : 'Registros guardados localmente.');
+    } catch (err) {
+      console.error(err);
+      showToast('No se pudo completar el guardado. Tus datos anteriores se conservan.');
+    } finally {
+      if (button) { button.disabled = false; button.textContent = 'Guardar mis registros'; }
+    }
+  });
+  $('compressPhotosBtn')?.addEventListener('click', compressExistingPhotos);
 
   $('saveRatesBtn').addEventListener('click', () => {
     readRatesFromForm(true);
