@@ -75,8 +75,13 @@
     try {
       db = await openDatabase();
       if (localStorage.getItem(STORAGE_MODE_KEY) === 'local') {
-        state = loadLegacyState();
-        storageMode = 'local';
+        const legacy = loadLegacyState();
+        await dbPut(STORE_KEY, legacy);
+        const verified = await dbGet(STORE_KEY);
+        if (!verified || !Array.isArray(verified.funcionarios)) throw new Error('No se pudo verificar la migración local');
+        state = normalizeState(verified);
+        storageMode = 'indexeddb';
+        localStorage.setItem(STORAGE_MODE_KEY, 'indexeddb');
       } else {
         const saved = await dbGet(STORE_KEY);
         if (saved && Array.isArray(saved.funcionarios)) {
@@ -109,6 +114,7 @@
       try {
         if (storageMode === 'indexeddb' && db) {
           await dbPut(STORE_KEY, snapshot);
+          try { localStorage.setItem(STORE_KEY, JSON.stringify(snapshot)); } catch (backupErr) { console.warn('La copia local auxiliar no cupo; IndexedDB conserva los registros.', backupErr); }
           localStorage.setItem(STORAGE_MODE_KEY, 'indexeddb');
         } else {
           localStorage.setItem(STORE_KEY, JSON.stringify(snapshot));
