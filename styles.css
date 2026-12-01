@@ -72,3 +72,5 @@ body.dark{--bg:#111a16;--surface:#19251f;--text:#e6eee9;--muted:#9aaca2;--line:#
 .storage-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:13px}
 .storage-hint{margin:10px 0 0;line-height:1.5}
 .storage-actions button:disabled{opacity:.65;cursor:wait}
+
+html.storage-loading body{pointer-events:none;}

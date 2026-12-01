@@ -1,5 +1,6 @@
 (async () => {
   'use strict';
+  document.documentElement.classList.add('storage-loading');
   const $ = id => document.getElementById(id);
   const STORE_KEY = 'syCropFuncionarios.v1';
   const STORAGE_MODE_KEY = STORE_KEY + '.storageMode';
@@ -31,6 +32,21 @@
     if (!x.rates) x.rates = { prenda: 1.4, recta: 1.0, over: 0.4 };
     if (!x.theme) x.theme = 'light';
     return x;
+  }
+
+  function safeSetLocal(key, value) {
+    try { localStorage.setItem(key, value); return true; }
+    catch (err) { console.warn('No se pudo escribir en localStorage:', key, err); return false; }
+  }
+
+  function withTimeout(promise, ms, label) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(label + ' tardó demasiado')), ms);
+      Promise.resolve(promise).then(
+        value => { clearTimeout(timer); resolve(value); },
+        error => { clearTimeout(timer); reject(error); }
+      );
+    });
   }
 
   function loadLegacyState() {
@@ -73,17 +89,17 @@
 
   async function initializeStorage() {
     try {
-      db = await openDatabase();
+      db = await withTimeout(openDatabase(), 5000, 'Abrir IndexedDB');
       if (localStorage.getItem(STORAGE_MODE_KEY) === 'local') {
         const legacy = loadLegacyState();
-        await dbPut(STORE_KEY, legacy);
-        const verified = await dbGet(STORE_KEY);
+        await withTimeout(dbPut(STORE_KEY, legacy), 5000, 'Migrar registros a IndexedDB');
+        const verified = await withTimeout(dbGet(STORE_KEY), 5000, 'Verificar registros migrados');
         if (!verified || !Array.isArray(verified.funcionarios)) throw new Error('No se pudo verificar la migración local');
         state = normalizeState(verified);
         storageMode = 'indexeddb';
-        localStorage.setItem(STORAGE_MODE_KEY, 'indexeddb');
+        safeSetLocal(STORAGE_MODE_KEY, 'indexeddb');
       } else {
-        const saved = await dbGet(STORE_KEY);
+        const saved = await withTimeout(dbGet(STORE_KEY), 5000, 'Leer registros de IndexedDB');
         if (saved && Array.isArray(saved.funcionarios)) {
           state = normalizeState(saved);
           storageMode = 'indexeddb';
@@ -102,7 +118,7 @@
       db = null;
       state = loadLegacyState();
       storageMode = 'local';
-      localStorage.setItem(STORAGE_MODE_KEY, 'local');
+      safeSetLocal(STORAGE_MODE_KEY, 'local');
       showToast('No se pudo activar IndexedDB. Tus datos originales siguen conservados.');
     }
     await updateStorageBar();
@@ -182,8 +198,6 @@
   let jobPhoto = '';
   let pendingConfirm = null;
   let toastTimer;
-  await initializeStorage();
-
   function escapeHTML(s) {
     return String(s ?? '').replace(/[&<>"']/g, c => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -1089,6 +1103,11 @@
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 
+  try {
+    await initializeStorage();
+  } finally {
+    document.documentElement.classList.remove('storage-loading');
+  }
   renderAll();
   await updateStorageBar();
 })();
