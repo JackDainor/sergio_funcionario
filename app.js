@@ -394,14 +394,7 @@
       doc.line(margin, y, pageW - margin, y);
       return y + 5;
     }
-    let y = startPage();
-    if (!jobs.length) {
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8);
-      doc.setTextColor(120, 130, 123);
-      doc.text('Sin cortes registrados este mes.', margin + 2, y + 5);
-      y += 14;
-    }
+    let y = jobs.length ? startPage() : 0;
     for (let index = 0; index < jobs.length; index++) {
       if (index > 0 && index % 7 === 0) y = startPage();
       const j = jobs[index];
