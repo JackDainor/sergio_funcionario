@@ -2,6 +2,14 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const STORE_KEY = 'syCropFuncionarios.v1';
+  // IndexedDB guarda una copia verificada. La clave original de localStorage nunca se elimina.
+  const IDB_NAME = 'syCropFuncionariosBackup';
+  const IDB_VERSION = 1;
+  const IDB_STORE = 'snapshots';
+  const IDB_KEY = 'main';
+  const IDB_STATUS_KEY = STORE_KEY + '.indexeddbVerified';
+  let idbDatabase = null;
+  let indexedDBCopyEnabled = false;
   const money = n => new Intl.NumberFormat('es-BR', { style: 'currency', currency: 'BRL' }).format(Number(n) || 0);
   const todayISO = () => {
     const d = new Date();
@@ -42,10 +50,123 @@
 
   function save() {
     try {
-      localStorage.setItem(STORE_KEY, JSON.stringify(state));
+      const snapshot = JSON.parse(JSON.stringify(state));
+      // localStorage sigue siendo la copia principal y nunca se borra al migrar.
+      localStorage.setItem(STORE_KEY, JSON.stringify(snapshot));
+      if (indexedDBCopyEnabled) {
+        saveIndexedDBCopy(snapshot).catch(err => {
+          console.error('No se pudo actualizar la copia de IndexedDB:', err);
+          showToast('Los datos siguen guardados en localStorage; no se pudo actualizar la copia IndexedDB.');
+        });
+      }
+      updateStorageBar();
       return true;
     } catch (e) {
+      console.error('No se pudieron guardar los registros en localStorage:', e);
       return false;
+    }
+  }
+
+  function openIndexedDB() {
+    return new Promise((resolve, reject) => {
+      if (!('indexedDB' in window)) return reject(new Error('Este navegador no permite IndexedDB.'));
+      const request = indexedDB.open(IDB_NAME, IDB_VERSION);
+      request.onupgradeneeded = () => {
+        const database = request.result;
+        if (!database.objectStoreNames.contains(IDB_STORE)) database.createObjectStore(IDB_STORE);
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error || new Error('No se pudo abrir IndexedDB.'));
+      request.onblocked = () => reject(new Error('IndexedDB está bloqueada por otra pestaña.'));
+    });
+  }
+
+  function writeIndexedDBSnapshot(database, snapshot) {
+    return new Promise((resolve, reject) => {
+      const tx = database.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(snapshot, IDB_KEY);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error || new Error('Falló la escritura en IndexedDB.'));
+      tx.onabort = () => reject(tx.error || new Error('Se canceló la escritura en IndexedDB.'));
+    });
+  }
+
+  function readIndexedDBSnapshot(database) {
+    return new Promise((resolve, reject) => {
+      const tx = database.transaction(IDB_STORE, 'readonly');
+      const request = tx.objectStore(IDB_STORE).get(IDB_KEY);
+      request.onsuccess = () => resolve(request.result ?? null);
+      request.onerror = () => reject(request.error || new Error('No se pudo leer la copia de IndexedDB.'));
+    });
+  }
+
+  async function saveIndexedDBCopy(snapshot) {
+    if (!idbDatabase) idbDatabase = await openIndexedDB();
+    await writeIndexedDBSnapshot(idbDatabase, snapshot);
+  }
+
+  async function migrateToIndexedDB() {
+    const button = $('migrateIndexedDBBtn');
+    const status = $('migrationStatus');
+    if (button) { button.disabled = true; button.textContent = 'Verificando y copiando…'; }
+    if (status) status.textContent = 'Leyendo los registros originales. No se borrará nada.';
+    try {
+      // Captura exactamente el contenido actual de la clave original.
+      const originalRaw = localStorage.getItem(STORE_KEY);
+      if (originalRaw === null) throw new Error('No se encontró la clave original de registros en localStorage.');
+      const originalState = JSON.parse(originalRaw);
+      if (!originalState || !Array.isArray(originalState.funcionarios)) {
+        throw new Error('Los datos originales no tienen la estructura esperada. No se modificó nada.');
+      }
+      const snapshot = JSON.parse(JSON.stringify(originalState));
+      const database = await openIndexedDB();
+      await writeIndexedDBSnapshot(database, snapshot);
+      const verified = await readIndexedDBSnapshot(database);
+      if (!verified || JSON.stringify(verified) !== JSON.stringify(snapshot)) {
+        throw new Error('La verificación no coincidió. El localStorage original permanece intacto.');
+      }
+      // Confirmar que la clave original sigue byte por byte igual antes de activar la copia.
+      if (localStorage.getItem(STORE_KEY) !== originalRaw) {
+        throw new Error('Los registros cambiaron durante la copia. No se activó IndexedDB; localStorage permanece intacto.');
+      }
+      idbDatabase = database;
+      indexedDBCopyEnabled = true;
+      localStorage.setItem(IDB_STATUS_KEY, 'verified');
+      if (status) status.textContent = 'Copia verificada en IndexedDB. El localStorage original se conserva intacto.';
+      showToast('Migración verificada. Tus registros originales siguen en localStorage y tienen una copia en IndexedDB.');
+      updateStorageBar();
+      if (button) button.textContent = 'Migración verificada';
+    } catch (error) {
+      console.error('Migración segura a IndexedDB:', error);
+      indexedDBCopyEnabled = false;
+      if (status) status.textContent = 'No se completó la migración. Tus registros originales siguen en localStorage.';
+      showToast(error.message || 'No se pudo migrar. Los registros originales no se borraron.');
+      if (button) button.textContent = 'Reintentar migración a IndexedDB';
+    } finally {
+      if (button) button.disabled = false;
+    }
+  }
+
+  async function refreshMigrationStatus() {
+    const status = $('migrationStatus');
+    const button = $('migrateIndexedDBBtn');
+    if (localStorage.getItem(IDB_STATUS_KEY) !== 'verified') {
+      indexedDBCopyEnabled = false;
+      if (status) status.textContent = 'Tus registros se guardan en localStorage. Puedes crear una copia verificada en IndexedDB.';
+      if (button) button.textContent = 'Migrar mis registros a IndexedDB';
+      return;
+    }
+    try {
+      idbDatabase = await openIndexedDB();
+      const backup = await readIndexedDBSnapshot(idbDatabase);
+      if (!backup || !Array.isArray(backup.funcionarios)) throw new Error('No se encontró una copia válida.');
+      indexedDBCopyEnabled = true;
+      if (status) status.textContent = 'Copia de IndexedDB verificada y sincronizada. El localStorage original se mantiene.';
+      if (button) button.textContent = 'Migración verificada';
+    } catch (error) {
+      indexedDBCopyEnabled = false;
+      if (status) status.textContent = 'No se pudo comprobar IndexedDB. Los registros originales siguen disponibles en localStorage.';
+      if (button) button.textContent = 'Volver a verificar IndexedDB';
     }
   }
 
@@ -189,6 +310,7 @@
 
   function setTab(tab) {
     $('optimizePhotosBtn')?.addEventListener('click', () => optimizeExistingPhotos());
+  $('migrateIndexedDBBtn')?.addEventListener('click', migrateToIndexedDB);
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
     ['funcs', 'providers', 'jobs', 'vales', 'reports', 'rates'].forEach(t => {
       const el = $(t + 'Panel');
@@ -1066,4 +1188,5 @@
   }
 
   renderAll();
+  refreshMigrationStatus();
 })();
