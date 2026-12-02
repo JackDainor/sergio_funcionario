@@ -70,3 +70,7 @@ body.dark{--bg:#111a16;--surface:#19251f;--text:#e6eee9;--muted:#9aaca2;--line:#
 .storage-bar span.warn{background:#c9a227}
 .storage-bar span.danger{background:#c44}
 @media(max-width:680px){.storage-head{flex-direction:column;align-items:stretch}.storage-head .secondary{width:100%}}
+
+.storage-migration{display:flex;flex-direction:column;align-items:flex-start;gap:8px;margin-top:14px}
+.storage-migration button:disabled{opacity:.65;cursor:wait}
+.storage-migration p{margin:0;line-height:1.45}
